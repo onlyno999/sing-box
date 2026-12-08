@@ -46,9 +46,14 @@ type URLTest struct {
 	group                        *URLTestGroup
 	interruptExternalConnections bool
 	race                         bool
+	raceCount                    int
 }
 
 func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLogger, tag string, options option.URLTestOutboundOptions) (adapter.Outbound, error) {
+	raceCount := options.RaceCount
+	if raceCount <= 0 {
+		raceCount = raceCandidateLimit
+	}
 	outbound := &URLTest{
 		Adapter:                      outbound.NewAdapter(C.TypeURLTest, tag, []string{N.NetworkTCP, N.NetworkUDP}, options.Outbounds),
 		ctx:                          ctx,
@@ -63,6 +68,7 @@ func NewURLTest(ctx context.Context, router adapter.Router, logger log.ContextLo
 		idleTimeout:                  time.Duration(options.IdleTimeout),
 		interruptExternalConnections: options.InterruptExistConnections,
 		race:                         options.Race,
+		raceCount:                    raceCount,
 	}
 	if len(outbound.tags) == 0 {
 		return nil, E.New("missing tags")
@@ -151,14 +157,15 @@ func (s *URLTest) DialContext(ctx context.Context, network string, destination M
 	return nil, err
 }
 
-// raceCandidateLimit is the fork's race scope: only the three
-// best-measured members of a group race a new connection.
+// raceCandidateLimit is the fork's default race scope: only the three
+// best-measured members of a group race a new connection, unless the
+// outbound sets race_count to a different number.
 const raceCandidateLimit = 3
 
-// raceCandidates returns up to raceCandidateLimit members that
+// raceCandidates returns up to limit members that
 // support the network, best measured delay first; members without
 // a measurement fill the remaining slots in declared order.
-func (g *URLTestGroup) raceCandidates(network string) []adapter.Outbound {
+func (g *URLTestGroup) raceCandidates(network string, limit int) []adapter.Outbound {
 	type scored struct {
 		outbound adapter.Outbound
 		delay    uint16
@@ -181,8 +188,8 @@ func (g *URLTestGroup) raceCandidates(network string) []adapter.Outbound {
 		}
 		return members[i].delay < members[j].delay
 	})
-	if len(members) > raceCandidateLimit {
-		members = members[:raceCandidateLimit]
+	if len(members) > limit {
+		members = members[:limit]
 	}
 	candidates := make([]adapter.Outbound, 0, len(members))
 	for _, member := range members {
@@ -200,7 +207,7 @@ func (g *URLTestGroup) raceCandidates(network string) []adapter.Outbound {
 // with fewer than two candidates the caller uses the normal path.
 func (s *URLTest) raceDialContext(ctx context.Context, network string, destination M.Socksaddr) (net.Conn, error, bool) {
 	s.group.Touch()
-	candidates := s.group.raceCandidates(network)
+	candidates := s.group.raceCandidates(network, s.raceCount)
 	if len(candidates) < 2 {
 		return nil, nil, false
 	}
@@ -241,7 +248,7 @@ func (s *URLTest) raceDialContext(ctx context.Context, network string, destinati
 					}
 				}()
 			}
-			s.logger.DebugContext(ctx, "race3 winner ", result.outbound.Tag(), " for ", destination)
+			s.logger.DebugContext(ctx, "race winner ", result.outbound.Tag(), " for ", destination)
 			conn := trackMemberConnection(s.router, result.conn, result.outbound.Tag())
 			return s.group.interruptGroup.NewConn(conn, interrupt.IsExternalConnectionFromContext(ctx)), nil, true
 		}

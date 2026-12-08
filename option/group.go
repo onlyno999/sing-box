@@ -19,4 +19,7 @@ type URLTestOutboundOptions struct {
 	// best-measured members in parallel; the first connection
 	// that comes up wins and is returned immediately.
 	Race bool `json:"race,omitempty"`
+	// RaceCount (NekoBox++ fork addition): how many best-measured
+	// members race one new TCP connection. 0 or unset means 3.
+	RaceCount int `json:"race_count,omitempty"`
 }
